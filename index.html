@@ -178,7 +178,6 @@
     </div>
 
 <script>
-    // Скрипт синхронизации ползунков (range) и числовых полей ввода (number)
     const syncParams = ['lambda1', 'lambda2', 'z', 'a', 'd', 'N', 'R'];
     
     syncParams.forEach(param => {
@@ -186,17 +185,33 @@
         const numberInput = document.getElementById('num_' + param);
         
         if (rangeInput && numberInput) {
-            // При перемещении ползунка меняем число в поле
+            // 1. Ползунок -> Число: обновляем мгновенно (это удобно)
             rangeInput.addEventListener('input', (e) => {
                 numberInput.value = e.target.value;
             });
-            
-            // При вводе числа вручную меняем позицию ползунка
-            numberInput.addEventListener('input', (e) => {
-                rangeInput.value = e.target.value;
-                // Искусственно вызываем событие 'input' на ползунке, 
-                // чтобы ваш script2.js отловил изменения и перерисовал графики
+
+            // 2. Число -> Ползунок: обновляем ТОЛЬКО после завершения ввода (событие change)
+            numberInput.addEventListener('change', (e) => {
+                let val = parseFloat(e.target.value);
+                const min = parseFloat(rangeInput.min);
+                const max = parseFloat(rangeInput.max);
+
+                // Небольшая проверка на границы, чтобы ползунок не «улетал»
+                if (val < min) val = min;
+                if (val > max) val = max;
+                
+                e.target.value = val;
+                rangeInput.value = val;
+
+                // Вызываем перерисовку в основном скрипте
                 rangeInput.dispatchEvent(new Event('input'));
+            });
+
+            // Позволяем нажимать Enter для мгновенного применения без потери фокуса
+            numberInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    numberInput.blur(); // Это само вызовет событие 'change'
+                }
             });
         }
     });

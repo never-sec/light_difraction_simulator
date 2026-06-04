@@ -277,52 +277,193 @@ function calculateASMProfile(p, lambda) {
         return (interpolatedI / maxI) * scaleFactor; 
     };
 }
+// --- ВСПОМОГАТЕЛЬНАЯ ФУНКЦИЯ: Расчет суммарной интенсивности для маркеров ---
+function getAnalyticalIntensity(u, p) {
+    if (p.lightMode === 'mono') {
+        return calculateIntensity(u, p, p.lambda1);
+    } else if (p.lightMode === 'dual') {
+        // Для двух длин волн складываем их интенсивности (вес каждой = 1.0)
+        return calculateIntensity(u, p, p.lambda1) + calculateIntensity(u, p, p.lambda2);
+    } else if (p.lightMode === 'white') {
+        // Для белого света суммируем весь спектр с учетом весов [5]
+        let step = 10; 
+        let count = Math.floor((780 - 380) / step) + 1;
+        let sum = 0;
+        let weight = 2.5 / count;
+        for (let nm = 380; nm <= 780; nm += step) {
+            sum += calculateIntensity(u, p, nm * 1e-9) * weight;
+        }
+        return sum;
+    }
+    return 0;
+}
 
-// --- МАРКЕРЫ ---
+// --- МАРКЕРЫ С ПРИТЯГИВАНИЕМ И ПОСЛЕДОВАТЕЛЬНОЙ ПЕРЕНУМЕРАЦИЕЙ ---
 function getMarkers(p) {
-    let markers = [];
     let max_u = SCREEN_WIDTH / 2;
-    const lam = p.lambda1; 
-    
-    let addMarker = (u, label, type) => {
-        if (Math.abs(u) <= max_u) {
-            markers.push({ u: u, I: calculateIntensity(u, p, lam), label: label, type: type });
-        }
-    };
 
-    if (p.type === 'single') {
-        addMarker(0, 'm=0', 'max');
-        for (let m = 1; m <= 20; m++) {
-            let u_min = (m * lam * p.z) / p.a; 
-            addMarker(u_min, `m=${m}`, 'min');
-            addMarker(-u_min, `m=-${m}`, 'min');
+    // Вспомогательная функция для генерации классических теоретических маркеров
+    function generateTheoreticalMarkers(lam) {
+        let list = [];
+        let addMarker = (u, label, type) => {
+            if (Math.abs(u) <= max_u) {
+                list.push({ u: u, label: label, type: type });
+            }
+        };
+
+        if (p.type === 'single') {
+            addMarker(0, 'm=0', 'max');
+            for (let m = 1; m <= 20; m++) {
+                let u_min = (m * lam * p.z) / p.a; 
+                addMarker(u_min, `m=${m}`, 'min');
+                addMarker(-u_min, `m=-${m}`, 'min');
+            }
+            let roots = [1.4303, 2.4590, 3.4709, 4.4774, 5.4818, 6.4844, 7.4865];
+            for (let i = 0; i < roots.length; i++) {
+                let u_val = roots[i] * lam * p.z / p.a;
+                addMarker(u_val, 'max', 'max');
+                addMarker(-u_val, 'max', 'max');
+            }
+        } else if (p.type === 'grating' || p.type === 'double') {
+            for (let m = -30; m <= 30; m++) {
+                let u_max = (m * lam * p.z) / p.d; 
+                addMarker(u_max, `m=${m}`, 'max');
+            }
+            for (let p_idx = -10; p_idx <= 10; p_idx++) {
+                if (p_idx === 0) continue;
+                addMarker(p_idx * lam * p.z / p.a, 'min (огиб.)', 'min');
+            }
+        } else if (p.type === 'circular') {
+            addMarker(0, 'Центр', 'max');
+            let besselRoots = [3.8317, 7.0156, 10.1735, 13.3237, 16.4706, 19.6159];
+            for (let i = 0; i < besselRoots.length; i++) {
+                let u_val = besselRoots[i] * lam * p.z / (Math.PI * 2 * p.R);
+                let label = i === 0 ? '1-й ноль' : `${i+1}-й ноль`;
+                addMarker(u_val, label, 'min');
+                addMarker(-u_val, label, 'min');
+            }
         }
-        let roots = [1.4303, 2.4590, 3.4709, 4.4774, 5.4818, 6.4844, 7.4865];
-        for (let i = 0; i < roots.length; i++) {
-            let u_val = roots[i] * lam * p.z / p.a;
-            addMarker(u_val, 'max', 'max');
-            addMarker(-u_val, 'max', 'max');
+        return list;
+    }
+
+    // 1. Собираем теоретические кандидаты для активных длин волн [1]
+    let candidates = [];
+    if (p.lightMode === 'mono') {
+        candidates = generateTheoreticalMarkers(p.lambda1);
+    } else if (p.lightMode === 'dual') {
+        let markers1 = generateTheoreticalMarkers(p.lambda1);
+        let markers2 = generateTheoreticalMarkers(p.lambda2);
+        candidates = markers1.concat(markers2); 
+    } else if (p.lightMode === 'white') {
+        candidates = generateTheoreticalMarkers(580 * 1e-9);
+    }
+
+    // 2. Сканируем суммарный профиль для поиска реальных экстремумов
+    let N_scan = p.lightMode === 'white' ? 100 : 1000;
+    let du = SCREEN_WIDTH / N_scan;
+    let intensities = [];
+    for (let i = 0; i <= N_scan; i++) {
+        let u = -SCREEN_WIDTH / 2 + i * du;
+        intensities.push({ u: u, I: getAnalyticalIntensity(u, p) });
+    }
+
+    let localMax = [];
+    let localMin = [];
+
+    for (let i = 1; i < N_scan; i++) {
+        let prev = intensities[i - 1].I;
+        let curr = intensities[i].I;
+        let next = intensities[i + 1].I;
+
+        if (curr > prev && curr > next) {
+            localMax.push(intensities[i]);
         }
-    } else if (p.type === 'grating' || p.type === 'double') {
-        for (let m = -30; m <= 30; m++) {
-            let u_max = (m * lam * p.z) / p.d; 
-            addMarker(u_max, `m=${m}`, 'max');
-        }
-        for (let p_idx = -10; p_idx <= 10; p_idx++) {
-            if (p_idx === 0) continue;
-            addMarker(p_idx * lam * p.z / p.a, 'min (огиб.)', 'min');
-        }
-    } else if (p.type === 'circular') {
-        addMarker(0, 'Центр', 'max');
-        let besselRoots = [3.8317, 7.0156, 10.1735, 13.3237, 16.4706, 19.6159];
-        for (let i = 0; i < besselRoots.length; i++) {
-            let u_val = besselRoots[i] * lam * p.z / (Math.PI * 2 * p.R);
-            let label = i === 0 ? '1-й ноль' : `${i+1}-й ноль`;
-            addMarker(u_val, label, 'min');
-            addMarker(-u_val, label, 'min');
+        if (curr < prev && curr < next) {
+            localMin.push(intensities[i]);
         }
     }
-    return markers;
+
+    // Вспомогательная функция притягивания к ближайшему реальному экстремуму
+    function snapToExtreme(u, type) {
+        let list = (type === 'max') ? localMax : localMin;
+        if (list.length === 0) {
+            return { u: u, I: getAnalyticalIntensity(u, p) };
+        }
+        
+        let nearest = list[0];
+        let minDist = Math.abs(u - nearest.u);
+        
+        for (let i = 1; i < list.length; i++) {
+            let dist = Math.abs(u - list[i].u);
+            if (dist < minDist) {
+                minDist = dist;
+                nearest = list[i];
+            }
+        }
+        
+        let maxSnapDistance = SCREEN_WIDTH * 0.10; // Предел притягивания 10% от экрана (4 мм)
+        if (minDist <= maxSnapDistance) {
+            return { u: nearest.u, I: nearest.I };
+        }
+        
+        return { u: u, I: getAnalyticalIntensity(u, p) };
+    }
+
+    // 3. Притягиваем маркеры и исключаем наложения
+    let snappedMarkers = [];
+    let mergeThreshold = SCREEN_WIDTH * 0.015; // Порог исключения дубликатов (~0.6 мм)
+
+    candidates.forEach(cand => {
+        let snapped = snapToExtreme(cand.u, cand.type);
+        
+        let exists = snappedMarkers.some(m => m.type === cand.type && Math.abs(m.u - snapped.u) < mergeThreshold);
+        if (!exists) {
+            snappedMarkers.push({ u: snapped.u, I: snapped.I, label: cand.label, type: cand.type });
+        }
+    });
+
+    // ==========================================
+    // ФИНАЛЬНАЯ ПЕРЕНУМЕРАЦИЯ МАКСИМУМОВ ПО ПОРЯДКУ
+    // ==========================================
+    if (p.type === 'grating' || p.type === 'double') {
+        // Отбираем все максимумы, чьи подписи начинаются на 'm='
+        let maxMarkers = snappedMarkers.filter(m => m.type === 'max' && m.label.startsWith('m='));
+        
+        // Находим центральный маркер (ближайший к нулю по координате u)
+        let centerMarker = null;
+        let minCenterDist = Infinity;
+        maxMarkers.forEach(m => {
+            let dist = Math.abs(m.u);
+            if (dist < minCenterDist) {
+                minCenterDist = dist;
+                centerMarker = m;
+            }
+        });
+
+        // Фиксируем центр как m=0
+        if (centerMarker) {
+            centerMarker.label = 'm=0';
+        }
+
+        // Разделяем оставшиеся маркеры на правые и левые относительно центра
+        let rightMarkers = maxMarkers.filter(m => m !== centerMarker && m.u > 0);
+        let leftMarkers = maxMarkers.filter(m => m !== centerMarker && m.u < 0);
+
+        // Сортируем правые по возрастанию координаты u и нумеруем: m=1, m=2, m=3...
+        rightMarkers.sort((a, b) => a.u - b.u);
+        rightMarkers.forEach((m, idx) => {
+            m.label = `m=${idx + 1}`;
+        });
+
+        // Сортируем левые по удалению от центра (возрастанию абсолютного значения |u|) и нумеруем: m=-1, m=-2...
+        leftMarkers.sort((a, b) => Math.abs(a.u) - Math.abs(b.u));
+        leftMarkers.forEach((m, idx) => {
+            m.label = `m=-${idx + 1}`;
+        });
+    }
+    // ==========================================
+
+    return snappedMarkers;
 }
 
 const markerPlugin = {
